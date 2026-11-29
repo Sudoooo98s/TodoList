@@ -868,7 +868,14 @@ async function batchDelete() {
   }
   batchSelectedIds.clear();
   render();
-  showToast(`已删除 ${result.count} 件任务`);
+  showToast(`已删除 ${result.count} 件任务`, '撤销', async () => {
+    const restored = await window.api.batchRestoreTasks(deletedTasks);
+    if (!restored.ok) {
+      if (restored.error) showToast(restored.error);
+      return;
+    }
+    showToast(`已恢复 ${restored.count} 件任务`);
+  });
 }
 
 $('batchToggle').addEventListener('click', () => setBatchMode(!batchMode));

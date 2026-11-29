@@ -684,6 +684,28 @@ function registerIpc() {
     return { ok: true };
   });
 
+  ipcMain.handle('task:batch-restore', (e, rawTasks) => {
+    const source = Array.isArray(rawTasks)
+      ? rawTasks.filter((raw) => raw && typeof raw === 'object')
+      : [];
+    if (source.length === 0) return { ok: false, error: '无效的任务数据' };
+
+    const existingIds = new Set(data.tasks.map((task) => task.id));
+    const restoredTasks = [];
+    for (const raw of source) {
+      const restored = normalizeTask(raw);
+      if (!restored.title) continue;
+      assignUniqueId(restored, existingIds, 'u');
+      restoredTasks.push(restored);
+    }
+    if (restoredTasks.length === 0) return { ok: false, error: '无效的任务数据' };
+
+    data.tasks.push(...restoredTasks);
+    scheduleSave();
+    broadcast();
+    return { ok: true, count: restoredTasks.length };
+  });
+
   ipcMain.handle('task:delete', (e, id) => {
     const before = data.tasks.length;
     data.tasks = data.tasks.filter((x) => x.id !== id);

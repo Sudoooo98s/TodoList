@@ -471,6 +471,11 @@ async function run() {
       connection,
       `window.api.getData().then((data) => data.tasks.some((task) => ["${firstBatchTask.task.id}", "${secondBatchTask.task.id}"].includes(task.id)) === false)`
     );
+    await evaluate(connection, 'document.getElementById("toastAction").click()');
+    await waitForPageExpression(
+      connection,
+      `window.api.getData().then((data) => ["${firstBatchTask.task.id}", "${secondBatchTask.task.id}"].every((id) => data.tasks.some((task) => task.id === id)))`
+    );
     await evaluate(connection, 'document.getElementById("batchExit").click()');
     await waitForPageExpression(
       connection,

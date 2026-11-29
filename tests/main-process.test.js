@@ -600,6 +600,7 @@ test('batch task operations validate ids and change tasks atomically', async () 
   assert.equal(restored.count, 2);
   assert.equal(main.payload().tasks.every((task) => !task.done), true);
 
+  const deletedTasks = main.payload().tasks;
   const deleted = await ipcHandlers.get('task:batch-delete')(
     null,
     ['batch-a', 'batch-b', 'missing']
@@ -609,9 +610,25 @@ test('batch task operations validate ids and change tasks atomically', async () 
   assert.deepEqual(JSON.parse(JSON.stringify(deleted.missingIds)), ['missing']);
   assert.equal(main.payload().tasks.length, 0);
 
+  const batchRestored = await ipcHandlers.get('task:batch-restore')(
+    null,
+    [...deletedTasks, { title: '' }]
+  );
+  assert.equal(batchRestored.ok, true);
+  assert.equal(batchRestored.count, 2);
+  assert.equal(main.payload().tasks.length, 2);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(main.payload().tasks.map((task) => task.id))),
+    ['batch-a', 'batch-b']
+  );
+
   const emptyDelete = await ipcHandlers.get('task:batch-delete')(null, []);
   assert.equal(emptyDelete.ok, false);
   assert.equal(emptyDelete.error, '请选择任务');
+
+  const invalidRestore = await ipcHandlers.get('task:batch-restore')(null, [{ title: '' }]);
+  assert.equal(invalidRestore.ok, false);
+  assert.equal(invalidRestore.error, '无效的任务数据');
 });
 
 test('macOS uses a standard application menu', () => {

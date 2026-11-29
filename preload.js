@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('api', {
   deleteTask: (id) => ipcRenderer.invoke('task:delete', id),
   batchDeleteTasks: (ids) => ipcRenderer.invoke('task:batch-delete', ids),
   restoreTask: (task) => ipcRenderer.invoke('task:restore', task),
+  batchRestoreTasks: (tasks) => ipcRenderer.invoke('task:batch-restore', tasks),
   exportData: () => ipcRenderer.invoke('data:export'),
   importData: () => ipcRenderer.invoke('data:import'),
   confirmImport: () => ipcRenderer.invoke('data:import-confirm'),
