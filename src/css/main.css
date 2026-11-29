@@ -296,6 +296,11 @@ body {
   font-weight: 700;
 }
 
+.batch-scope {
+  color: var(--text-sub);
+  font-weight: 500;
+}
+
 .batch-actions {
   display: flex;
   flex-wrap: wrap;
@@ -831,6 +836,34 @@ body {
 .batch-select svg {
   width: 12px;
   height: 12px;
+}
+
+.trash-section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: rgba(239, 68, 68, 0.08);
+  border: 1px solid rgba(239, 68, 68, 0.24);
+  border-radius: 12px;
+  padding: 9px 12px;
+  margin-bottom: 14px;
+}
+
+.trash-hint {
+  color: var(--text-sub);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.trash-section .ghost-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.chip.trash-chip {
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
 }
 
 .task.done-item .check {
@@ -1390,6 +1423,16 @@ textarea:focus-visible {
 
   .batch-select {
     border-color: #3a3f50;
+  }
+
+  .trash-section {
+    border-color: rgba(248, 113, 113, 0.3);
+    background: rgba(239, 68, 68, 0.12);
+  }
+
+  .chip.trash-chip {
+    background: rgba(239, 68, 68, 0.18);
+    color: #f87171;
   }
 
   .empty {

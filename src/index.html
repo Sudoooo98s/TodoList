@@ -130,12 +130,16 @@
       <button id="filterOverdue" class="filter-btn" type="button" data-filter="overdue">逾期</button>
       <button id="filterUnscheduled" class="filter-btn" type="button" data-filter="unscheduled">无日期</button>
       <button id="filterArchive" class="filter-btn" type="button" data-filter="archive">归档</button>
+      <button id="filterTrash" class="filter-btn" type="button" data-filter="trash">回收站</button>
       <button id="batchToggle" class="filter-btn" type="button" data-batch-toggle>批量</button>
       <span id="labelFilters" class="label-filters"></span>
     </nav>
 
     <section id="batchBar" class="batch-bar hidden" aria-live="polite">
-      <span id="batchCount" class="batch-count">已选 0 件</span>
+      <span class="batch-count">
+        <span id="batchCount">已选 0 件</span>
+        <span id="batchScope" class="batch-scope">当前范围：今天</span>
+      </span>
       <div class="batch-actions">
         <button id="batchSelectAll" class="ghost-btn" type="button">全选</button>
         <button id="batchSetDone" class="ghost-btn" type="button">标为完成</button>
@@ -146,6 +150,11 @@
     </section>
 
     <main class="content">
+      <section id="trashSection" class="trash-section hidden" aria-labelledby="trashHint">
+        <span id="trashHint" class="trash-hint">已删除任务保留 24 小时，之后自动清理</span>
+        <button id="emptyTrash" class="ghost-btn danger" type="button">清空回收站</button>
+      </section>
+
       <section id="inboxSection" class="inbox-section hidden" aria-labelledby="inboxCount">
         <div class="inbox-head">
           <span id="inboxCount" class="inbox-count">无日期收件箱 (0)</span>

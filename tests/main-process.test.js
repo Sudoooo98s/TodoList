@@ -296,6 +296,24 @@ test('normalizing imported data filters empty tasks and resolves duplicate IDs',
   assert.equal(result.settings.autoCleanDays, 30);
 });
 
+test('normalizing data retains recent deleted tasks and prunes expired ones', () => {
+  const { main } = loadMainProcess({ fixedNow: Date.now() });
+  const result = main.normalizeData({
+    tasks: [{ id: 'active', title: '进行中任务' }],
+    deletedTasks: [
+      { id: 'recent', title: '最近删除', deletedAt: Date.now() - 60 * 60 * 1000 },
+      { id: 'expired', title: '过期删除', deletedAt: Date.now() - 25 * 60 * 60 * 1000 },
+      { title: '' },
+    ],
+    settings: {},
+  });
+
+  assert.equal(result.tasks.length, 1);
+  assert.equal(result.deletedTasks.length, 1);
+  assert.equal(result.deletedTasks[0].id, 'recent');
+  assert.equal(result.deletedTasks[0].title, '最近删除');
+});
+
 test('repeat dates cross month and year boundaries correctly', () => {
   const { main } = loadMainProcess();
   assert.equal(main.nextRepeatDate('2026-02-28', 'daily'), '2026-03-01');
@@ -437,6 +455,7 @@ test('import and export IPC normalize data and sync auto launch', async () => {
   const fsMock = createMemoryFs({
     [DATA_FILE]: JSON.stringify({
       tasks: [{ id: 'current', title: '当前任务' }],
+      deletedTasks: [{ id: 'deleted-current', title: '已删除任务', deletedAt: Date.now() }],
       settings: { categories: ['工作'], autoLaunch: false },
     }),
     [importPath]: JSON.stringify({
@@ -446,6 +465,7 @@ test('import and export IPC normalize data and sync auto launch', async () => {
         { id: 'duplicate', title: '导入任务一' },
         { id: 'duplicate', title: '导入任务二' },
       ],
+      deletedTasks: [{ id: 'deleted-import', title: '导入后回收站任务', deletedAt: Date.now() }],
       settings: { categories: [' 工作 ', '工作', '生活'], autoLaunch: true, autoCleanDays: 999 },
     }),
   });
@@ -463,6 +483,8 @@ test('import and export IPC normalize data and sync auto launch', async () => {
   assert.equal(exportPayload.app, 'DailyList');
   assert.equal(exportPayload.version, 1);
   assert.equal(exportPayload.tasks.length, 1);
+  assert.equal(exportPayload.deletedTasks.length, 1);
+  assert.equal(exportPayload.deletedTasks[0].id, 'deleted-current');
   assert.deepEqual(exportPayload.settings.categories, ['工作']);
 
   const preview = await ipcHandlers.get('data:import')();
@@ -472,6 +494,7 @@ test('import and export IPC normalize data and sync auto launch', async () => {
   assert.equal(preview.preview.invalidCount, 0);
   assert.equal(preview.preview.duplicateIdCount, 1);
   assert.equal(preview.preview.currentTaskCount, 1);
+  assert.equal(preview.preview.deletedTaskCount, 1);
   assert.deepEqual(JSON.parse(JSON.stringify(preview.preview.categories)), ['工作', '生活']);
   assert.equal(preview.preview.autoLaunch, true);
   assert.equal(preview.preview.autoCleanDays, 0);
@@ -482,6 +505,8 @@ test('import and export IPC normalize data and sync auto launch', async () => {
   assert.equal(imported.count, 2);
   const loaded = main.payload();
   assert.equal(loaded.tasks.length, 2);
+  assert.equal(loaded.deletedTasks.length, 1);
+  assert.equal(loaded.deletedTasks[0].id, 'deleted-import');
   assert.equal(new Set(loaded.tasks.map((task) => task.id)).size, 2);
   assert.deepEqual(JSON.parse(JSON.stringify(loaded.settings.categories)), ['工作', '生活']);
   assert.equal(loaded.settings.autoLaunch, true);
@@ -610,15 +635,15 @@ test('batch task operations validate ids and change tasks atomically', async () 
   assert.deepEqual(JSON.parse(JSON.stringify(deleted.missingIds)), ['missing']);
   assert.equal(main.payload().tasks.length, 0);
 
-  const batchRestored = await ipcHandlers.get('task:batch-restore')(
+  const batchRestored = await ipcHandlers.get('task:trash-restore')(
     null,
-    [...deletedTasks, { title: '' }]
+    deletedTasks.map((task) => task.id)
   );
   assert.equal(batchRestored.ok, true);
   assert.equal(batchRestored.count, 2);
   assert.equal(main.payload().tasks.length, 2);
   assert.deepEqual(
-    JSON.parse(JSON.stringify(main.payload().tasks.map((task) => task.id))),
+    JSON.parse(JSON.stringify(main.payload().tasks.map((task) => task.id).sort())),
     ['batch-a', 'batch-b']
   );
 
@@ -626,9 +651,25 @@ test('batch task operations validate ids and change tasks atomically', async () 
   assert.equal(emptyDelete.ok, false);
   assert.equal(emptyDelete.error, '请选择任务');
 
-  const invalidRestore = await ipcHandlers.get('task:batch-restore')(null, [{ title: '' }]);
-  assert.equal(invalidRestore.ok, false);
-  assert.equal(invalidRestore.error, '无效的任务数据');
+  const deletedAgain = await ipcHandlers.get('task:batch-delete')(
+    null,
+    deletedTasks.map((task) => task.id)
+  );
+  assert.equal(deletedAgain.ok, true);
+  assert.equal(deletedAgain.count, 2);
+
+  const permanentDelete = await ipcHandlers.get('task:trash-delete')(
+    null,
+    [deletedTasks[0].id]
+  );
+  assert.equal(permanentDelete.ok, true);
+  assert.equal(permanentDelete.count, 1);
+  assert.equal(main.payload().deletedTasks.length, 1);
+
+  const emptyTrash = await ipcHandlers.get('task:trash-empty')();
+  assert.equal(emptyTrash.ok, true);
+  assert.equal(emptyTrash.count, 1);
+  assert.equal(main.payload().deletedTasks.length, 0);
 });
 
 test('macOS uses a standard application menu', () => {

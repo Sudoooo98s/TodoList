@@ -221,6 +221,11 @@ async function run() {
       `window.api.deleteTask(${JSON.stringify(duplicatedTask.id)})`
     );
     assert.equal(deletedDuplicate.ok, true, JSON.stringify(deletedDuplicate));
+    const removedDuplicate = await evaluate(
+      connection,
+      `window.api.deleteDeletedTasks([${JSON.stringify(duplicatedTask.id)}])`
+    );
+    assert.equal(removedDuplicate.ok, true, JSON.stringify(removedDuplicate));
     await waitForPageExpression(
       connection,
       `window.api.getData().then((data) => data.tasks.filter((task) => task.title === ${JSON.stringify('GUI 自验证任务')}).length === 1)`
@@ -471,16 +476,22 @@ async function run() {
       connection,
       `window.api.getData().then((data) => data.tasks.some((task) => ["${firstBatchTask.task.id}", "${secondBatchTask.task.id}"].includes(task.id)) === false)`
     );
-    await evaluate(connection, 'document.getElementById("toastAction").click()');
+    await evaluate(connection, 'document.getElementById("filterTrash").click()');
+    await waitForPageExpression(
+      connection,
+      '[...document.querySelectorAll("#taskList li.task")].length === 2 && document.getElementById("viewTitle").textContent === "回收站"'
+    );
+    for (const taskId of [firstBatchTask.task.id, secondBatchTask.task.id]) {
+      await evaluate(
+        connection,
+        `document.querySelector(${JSON.stringify(`#taskList li.task[data-id="${taskId}"] button[data-act="restore-trash"]`)}).click()`
+      );
+    }
     await waitForPageExpression(
       connection,
       `window.api.getData().then((data) => ["${firstBatchTask.task.id}", "${secondBatchTask.task.id}"].every((id) => data.tasks.some((task) => task.id === id)))`
     );
-    await evaluate(connection, 'document.getElementById("batchExit").click()');
-    await waitForPageExpression(
-      connection,
-      'document.getElementById("batchBar").classList.contains("hidden")'
-    );
+    await evaluate(connection, 'document.getElementById("filterToday").click()');
 
     const invalidReminderUpdate = await evaluate(
       connection,
@@ -492,7 +503,7 @@ async function run() {
     await evaluate(connection, `window.api.deleteTask(${JSON.stringify(added.task.id)})`);
     const restored = await evaluate(
       connection,
-      `window.api.restoreTask(${JSON.stringify({ ...added.task, remindLead: null })})`
+      `window.api.restoreDeletedTasks([${JSON.stringify(added.task.id)}])`
     );
     assert.equal(restored.ok, true, JSON.stringify(restored));
 
@@ -568,6 +579,12 @@ async function run() {
     assert.equal(
       finalData.tasks.some((task) => task.title.startsWith('GUI ')),
       false
+    );
+    const emptiedTrash = await evaluate(connection, 'window.api.emptyTrash()');
+    assert.equal(emptiedTrash.ok, true, JSON.stringify(emptiedTrash));
+    assert.equal(
+      (await evaluate(connection, 'window.api.getData().then((data) => data.deletedTasks.length)')),
+      0
     );
   } finally {
     if (connection) connection.close();

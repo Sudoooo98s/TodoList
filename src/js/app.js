@@ -1,5 +1,6 @@
 // 主窗口渲染逻辑（ymd/addDays/sortTasks/escapeHTML 等共享工具见 common.js）
 let tasks = [];
+let deletedTasks = [];
 let settings = { categories: [], floatEnabled: false, floatBounds: null, autoLaunch: false, autoCleanDays: 0 };
 let dataFile = '';
 let viewDate = ymd(new Date()); // 当前查看的日期
@@ -88,6 +89,12 @@ const CLOCK_SVG = '<svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="
 const REPEAT_SVG = '<svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true"><path fill="currentColor" d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-8 8s3.57 8 8 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 const PRI_LABEL = { high: '高', medium: '中', low: '低' };
 
+function fmtTrashTime(timestamp) {
+  const date = new Date(timestamp);
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 // ---------- 渲染 ----------
 function render() {
   renderFilterBar();
@@ -117,15 +124,28 @@ function renderBatchBar() {
   }
   const selectedTasks = tasks.filter((task) => batchSelectedIds.has(task.id));
   const bar = $('batchBar');
-  bar.classList.toggle('hidden', !batchMode);
-  $('batchToggle').classList.toggle('active', batchMode);
+  const trashVisible = filterMode === 'trash';
+  bar.classList.toggle('hidden', !batchMode || trashVisible);
+  $('batchToggle').classList.toggle('active', batchMode && !trashVisible);
+  $('batchToggle').disabled = trashVisible;
   $('batchCount').textContent = `已选 ${batchSelectedIds.size} 件`;
+  $('batchScope').textContent = `当前范围：${batchScopeLabel()}`;
   const allSelected = visibleIds.size > 0 && [...visibleIds].every((id) => batchSelectedIds.has(id));
   $('batchSelectAll').textContent = allSelected ? '清空选择' : '全选';
   $('batchSelectAll').disabled = visibleIds.size === 0;
   $('batchSetDone').disabled = selectedTasks.every((task) => task.done);
   $('batchSetUndone').disabled = selectedTasks.every((task) => !task.done);
   $('batchDelete').disabled = batchSelectedIds.size === 0;
+}
+
+function batchScopeLabel() {
+  if (searchQuery) return '搜索结果';
+  if (calendarMode) return '月历收件箱与逾期区';
+  if (activeLabel) return `#${activeLabel}`;
+  if (filterMode === 'overdue') return '逾期未完成';
+  if (filterMode === 'unscheduled') return '无日期收件箱';
+  if (filterMode === 'archive') return '已完成归档';
+  return viewDate === ymd(new Date()) ? '今天' : fmtDateCN(viewDate);
 }
 
 function syncTaskSelection() {
@@ -204,6 +224,8 @@ function renderHeader() {
   const titleEl = $('viewTitle');
   if (calendarMode) {
     titleEl.textContent = `${monthLabel(viewDate)} · 月历`;
+  } else if (filterMode === 'trash') {
+    titleEl.textContent = '回收站';
   } else if (filterMode === 'archive') {
     titleEl.textContent = activeLabel ? `归档：${activeLabel}` : '已完成归档';
   } else if (activeLabel) {
@@ -233,6 +255,8 @@ function renderHeader() {
     const monthTasks = tasks.filter((t) => t.date && t.date.startsWith(monthPrefix));
     const monthRemain = monthTasks.filter((t) => !t.done).length;
     $('heroSub').textContent = `本月共 ${monthTasks.length} 件 · 未完成 ${monthRemain} 件 · 本周已完成 ${weekDone} 件`;
+  } else if (filterMode === 'trash') {
+    $('heroSub').textContent = `回收站 ${deletedTasks.length} 件 · 保留 24 小时`;
   } else if (filterMode === 'archive') {
     const archiveTasks = tasks.filter((task) => task.done && matchesActiveLabel(task));
     $('heroSub').textContent = `已归档 ${archiveTasks.length} 件 · 本周已完成 ${weekDone} 件`;
@@ -287,21 +311,29 @@ function taskItemHTML(t, opts = {}) {
   if (opts.showOverdue) {
     chips.push('<span class="chip overdue-chip">逾期</span>');
   }
+  if (opts.showTrashMeta && Number.isFinite(t.deletedAt)) {
+    chips.push(`<span class="chip trash-chip">删除于 ${fmtTrashTime(t.deletedAt)}</span>`);
+  }
   const noteHTML = t.note
     ? `<div class="task-note">${escapeHTML(t.note)}</div>`
     : '';
   return `
     ${opts.showBatchSelect ? `<button class="batch-select${opts.batchSelected ? ' selected' : ''}" data-act="batch-toggle" type="button" title="选择任务" aria-label="选择任务" aria-pressed="${!!opts.batchSelected}">${CHECK_SVG}</button>` : ''}
-    <button class="check" data-act="toggle" title="完成/取消完成" aria-label="完成或取消完成任务">${CHECK_SVG}</button>
+    ${opts.showTrashActions ? '' : `<button class="check" data-act="toggle" title="完成/取消完成" aria-label="完成或取消完成任务">${CHECK_SVG}</button>`}
     <div class="task-body">
       <div class="task-title">${escapeHTML(t.title)}</div>
       ${noteHTML}
       <div class="task-meta">${chips.join('')}</div>
     </div>
     <div class="task-actions">
-      <button class="icon-btn edit" data-act="edit" title="编辑" aria-label="编辑任务">${EDIT_SVG}</button>
-      <button class="icon-btn duplicate" data-act="duplicate" title="复制" aria-label="复制任务">${COPY_SVG}</button>
-      <button class="icon-btn del" data-act="delete" title="删除" aria-label="删除任务">${DEL_SVG}</button>
+      ${opts.showTrashActions ? `
+        <button class="icon-btn restore" data-act="restore-trash" title="恢复" aria-label="恢复任务">${CHECK_SVG}</button>
+        <button class="icon-btn del" data-act="delete-trash" title="彻底删除" aria-label="彻底删除任务">${DEL_SVG}</button>
+      ` : `
+        <button class="icon-btn edit" data-act="edit" title="编辑" aria-label="编辑任务">${EDIT_SVG}</button>
+        <button class="icon-btn duplicate" data-act="duplicate" title="复制" aria-label="复制任务">${COPY_SVG}</button>
+        <button class="icon-btn del" data-act="delete" title="删除" aria-label="删除任务">${DEL_SVG}</button>
+      `}
     </div>`;
 }
 
@@ -310,10 +342,12 @@ function renderList() {
   ul.innerHTML = '';
   const searchStatus = $('searchStatus');
   const specialFilter = !searchQuery && (
-    filterMode === 'overdue' || filterMode === 'unscheduled' || filterMode === 'archive' || !!activeLabel
+    filterMode === 'overdue' || filterMode === 'unscheduled' || filterMode === 'archive' || filterMode === 'trash' || !!activeLabel
   );
   const calendarVisible = calendarMode && !searchQuery;
   $('calendarSection').classList.toggle('hidden', !calendarVisible);
+  $('trashSection').classList.toggle('hidden', filterMode !== 'trash' || calendarVisible || !!searchQuery);
+  $('emptyTrash').disabled = deletedTasks.length === 0;
   ul.classList.toggle('hidden', calendarVisible || (!calendarMode && filterMode === 'unscheduled'));
   $('emptyState').classList.toggle('hidden', calendarVisible || (!calendarMode && filterMode === 'unscheduled'));
   $('doneSection').classList.add('hidden');
@@ -373,6 +407,9 @@ function renderList() {
     } else if (filterMode === 'archive') {
       matches = archivedTasks().filter(matchesActiveLabel);
       emptyText = '还没有已完成的任务';
+    } else if (filterMode === 'trash') {
+      matches = [...deletedTasks].sort((a, b) => b.deletedAt - a.deletedAt);
+      emptyText = '回收站是空的';
     } else if (activeLabel) {
       matches = sortTasks(tasks.filter(matchesActiveLabel)).sort((a, b) => {
         const da = a.date || '9999-12-31';
@@ -387,6 +424,8 @@ function renderList() {
       li.dataset.id = t.id;
       li.innerHTML = taskItemHTML(t, {
         showDate: filterMode !== 'unscheduled',
+        showTrashActions: filterMode === 'trash',
+        showTrashMeta: filterMode === 'trash',
         showBatchSelect: batchMode,
         batchSelected: batchSelectedIds.has(t.id),
       });
@@ -502,6 +541,7 @@ function renderFilterBar() {
     overdue: $('filterOverdue'),
     unscheduled: $('filterUnscheduled'),
     archive: $('filterArchive'),
+    trash: $('filterTrash'),
   };
   for (const [mode, button] of Object.entries(modes)) {
     button.classList.toggle('active', !activeLabel && filterMode === mode);
@@ -772,13 +812,23 @@ for (const listId of ['taskList', 'doneList', 'overdueList', 'inboxList']) {
     }
     if (act === 'toggle') {
       await window.api.toggleTask(id);
+    } else if (act === 'restore-trash') {
+      const result = await window.api.restoreDeletedTasks([id]);
+      if (!result.ok && result.error) showToast(result.error);
+      else showToast(`已恢复 ${result.count} 件任务`);
+    } else if (act === 'delete-trash') {
+      if (!confirm('确定彻底删除这条任务吗？此操作不可恢复。')) return;
+      const result = await window.api.deleteDeletedTasks([id]);
+      if (!result.ok && result.error) showToast(result.error);
+      else showToast(`已彻底删除 ${result.count} 件任务`);
     } else if (act === 'delete') {
       const t = tasks.find((x) => x.id === id);
       await window.api.deleteTask(id);
       if (editingId === id) resetForm();
       if (t) showToast('已删除任务', '撤销', async () => {
-        const res = await window.api.restoreTask(t);
+        const res = await window.api.restoreDeletedTasks([id]);
         if (!res.ok && res.error) showToast(res.error);
+        else showToast(`已恢复 ${res.count} 件任务`);
       });
     } else if (act === 'edit') {
       const t = tasks.find((x) => x.id === id);
@@ -818,6 +868,7 @@ $('filterBar').addEventListener('click', (e) => {
   if (filterMode === 'today') viewDate = ymd(new Date());
   if (filterMode === 'unscheduled') calendarMode = true;
   else if (filterMode !== 'label') calendarMode = false;
+  if (filterMode === 'trash') setBatchMode(false);
   render();
 });
 
@@ -869,7 +920,7 @@ async function batchDelete() {
   batchSelectedIds.clear();
   render();
   showToast(`已删除 ${result.count} 件任务`, '撤销', async () => {
-    const restored = await window.api.batchRestoreTasks(deletedTasks);
+    const restored = await window.api.restoreDeletedTasks(deletedTasks.map((task) => task.id));
     if (!restored.ok) {
       if (restored.error) showToast(restored.error);
       return;
@@ -884,6 +935,14 @@ $('batchSetDone').addEventListener('click', () => batchSetDone(true));
 $('batchSetUndone').addEventListener('click', () => batchSetDone(false));
 $('batchDelete').addEventListener('click', batchDelete);
 $('batchExit').addEventListener('click', () => setBatchMode(false));
+
+$('emptyTrash').addEventListener('click', async () => {
+  if (deletedTasks.length === 0) return;
+  if (!confirm(`确定彻底删除回收站中的 ${deletedTasks.length} 件任务吗？此操作不可恢复。`)) return;
+  const result = await window.api.emptyTrash();
+  if (!result.ok && result.error) showToast(result.error);
+  else showToast(`已彻底删除 ${result.count} 件任务`);
+});
 
 // 逾期折叠
 $('overdueToggle').addEventListener('click', () => {
@@ -1153,6 +1212,7 @@ $('btnImport').addEventListener('click', async () => {
     `将导入 ${preview.validCount} 项任务（当前 ${preview.currentTaskCount} 项）`,
     warnings.length ? warnings.join('\n') : null,
     `分类：${(preview.categories || []).join('、') || '无'}`,
+    `回收站：${preview.deletedTaskCount || 0} 件`,
     `开机自启：${preview.autoLaunch ? '开启' : '关闭'}`,
     `自动清理：${preview.autoCleanDays === 0 ? '不清理' : `${preview.autoCleanDays} 天前`}`,
     '\n导入会覆盖当前全部任务与设置，是否继续？',
@@ -1238,6 +1298,7 @@ document.addEventListener('keydown', (e) => {
 // ---------- 数据加载与刷新 ----------
 function applyData(d) {
   tasks = d.tasks || [];
+  deletedTasks = d.deletedTasks || [];
   settings = d.settings || settings;
   dataFile = d.dataFile || dataFile;
   render();

@@ -14,6 +14,7 @@ const TRAY_PATH = path.join(__dirname, 'assets', process.platform === 'darwin' ?
 
 const DEFAULT_DATA = {
   tasks: [],
+  deletedTasks: [],
   settings: {
     categories: ['工作', '生活', '学习'],
     floatEnabled: false,
@@ -96,6 +97,8 @@ function isValidTime(s) {
 
 const REMIND_LEADS = new Set([0, 5, 10, 15, 30, 60]);
 const AUTO_CLEAN_DAYS = new Set([0, 7, 30, 90]);
+const TRASH_RETENTION_MS = 24 * 60 * 60 * 1000;
+const TRASH_MAX_ITEMS = 100;
 
 function normalizeRemindLead(value) {
   if (value == null || value === '') return null;
@@ -155,6 +158,17 @@ function normalizeTask(raw, idx = 0) {
   };
 }
 
+function normalizeDeletedTask(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const taskSource = source.task && typeof source.task === 'object' ? source.task : source;
+  const task = normalizeTask(taskSource);
+  if (!task.title) return null;
+  return {
+    ...task,
+    deletedAt: Number.isFinite(Number(source.deletedAt)) ? Number(source.deletedAt) : Date.now(),
+  };
+}
+
 function normalizeCategories(values, fallback = []) {
   if (!Array.isArray(values)) return [...fallback];
   return [...new Set(values.map((c) => String(c).trim().slice(0, 20)).filter(Boolean))].slice(0, 50);
@@ -185,10 +199,45 @@ function normalizeData(parsed) {
     .filter((t) => t.title);
   const existingIds = new Set();
   for (const task of tasks) assignUniqueId(task, existingIds);
+  const deletedTasks = (Array.isArray(p.deletedTasks) ? p.deletedTasks : [])
+    .map(normalizeDeletedTask)
+    .filter(Boolean)
+    .filter((task) => task.deletedAt >= Date.now() - TRASH_RETENTION_MS)
+    .sort((a, b) => b.deletedAt - a.deletedAt)
+    .slice(0, TRASH_MAX_ITEMS);
+  const deletedIds = new Set();
+  for (const task of deletedTasks) assignUniqueId(task, deletedIds, 'd');
   return {
     tasks,
+    deletedTasks,
     settings: normalizeSettings(p.settings),
   };
+}
+
+function pruneDeletedTasks() {
+  const before = data.deletedTasks.length;
+  const cutoff = Date.now() - TRASH_RETENTION_MS;
+  data.deletedTasks = data.deletedTasks
+    .filter((task) => Number.isFinite(task.deletedAt) && task.deletedAt >= cutoff)
+    .sort((a, b) => b.deletedAt - a.deletedAt)
+    .slice(0, TRASH_MAX_ITEMS);
+  return data.deletedTasks.length !== before;
+}
+
+function addDeletedTasks(taskList) {
+  pruneDeletedTasks();
+  const deletedIds = new Set(data.deletedTasks.map((task) => task.id));
+  let count = 0;
+  for (const source of taskList) {
+    const task = normalizeDeletedTask(source);
+    if (!task || deletedIds.has(task.id)) continue;
+    data.deletedTasks.unshift(task);
+    deletedIds.add(task.id);
+    count += 1;
+  }
+  data.deletedTasks.sort((a, b) => b.deletedAt - a.deletedAt);
+  data.deletedTasks = data.deletedTasks.slice(0, TRASH_MAX_ITEMS);
+  return count;
 }
 
 function buildImportPreview(parsed) {
@@ -204,6 +253,7 @@ function buildImportPreview(parsed) {
     invalidCount: rawTasks.length - validRawTasks.length,
     duplicateIdCount: ids.length - new Set(ids).size,
     currentTaskCount: data.tasks.length,
+    deletedTaskCount: Array.isArray(parsed.deletedTasks) ? parsed.deletedTasks.length : 0,
     categories: settings.categories,
     autoLaunch: settings.autoLaunch,
     autoCleanDays: settings.autoCleanDays,
@@ -250,14 +300,21 @@ function checkDayRollover() {
     lastDay = today;
     const rolled = rolloverRepeatingTasks();
     const cleaned = cleanOldDone();
-    if (rolled || cleaned) scheduleSave();
+    const pruned = pruneDeletedTasks();
+    if (rolled || cleaned || pruned) scheduleSave();
     broadcast();
   }
 }
 
 // ---------- 广播与托盘 ----------
 function payload() {
-  return { tasks: data.tasks, settings: data.settings, dataFile: DATA_FILE, saveError: lastSaveError };
+  return {
+    tasks: data.tasks,
+    deletedTasks: data.deletedTasks,
+    settings: data.settings,
+    dataFile: DATA_FILE,
+    saveError: lastSaveError,
+  };
 }
 
 function broadcast() {
@@ -684,36 +741,14 @@ function registerIpc() {
     return { ok: true };
   });
 
-  ipcMain.handle('task:batch-restore', (e, rawTasks) => {
-    const source = Array.isArray(rawTasks)
-      ? rawTasks.filter((raw) => raw && typeof raw === 'object')
-      : [];
-    if (source.length === 0) return { ok: false, error: '无效的任务数据' };
-
-    const existingIds = new Set(data.tasks.map((task) => task.id));
-    const restoredTasks = [];
-    for (const raw of source) {
-      const restored = normalizeTask(raw);
-      if (!restored.title) continue;
-      assignUniqueId(restored, existingIds, 'u');
-      restoredTasks.push(restored);
-    }
-    if (restoredTasks.length === 0) return { ok: false, error: '无效的任务数据' };
-
-    data.tasks.push(...restoredTasks);
+  ipcMain.handle('task:delete', (e, id) => {
+    const task = data.tasks.find((item) => item.id === id);
+    if (!task) return { ok: false, error: '任务不存在' };
+    data.tasks = data.tasks.filter((item) => item.id !== id);
+    const count = addDeletedTasks([task]);
     scheduleSave();
     broadcast();
-    return { ok: true, count: restoredTasks.length };
-  });
-
-  ipcMain.handle('task:delete', (e, id) => {
-    const before = data.tasks.length;
-    data.tasks = data.tasks.filter((x) => x.id !== id);
-    if (data.tasks.length !== before) {
-      scheduleSave();
-      broadcast();
-    }
-    return { ok: true };
+    return { ok: true, count };
   });
 
   ipcMain.handle('task:batch-delete', (e, ids) => {
@@ -722,16 +757,68 @@ function registerIpc() {
       : [];
     if (uniqueIds.length === 0) return { ok: false, error: '请选择任务' };
 
-    const idSet = new Set(uniqueIds);
+    const deletedTasks = data.tasks.filter((task) => uniqueIds.includes(task.id));
     const missingIds = uniqueIds.filter((id) => !data.tasks.some((task) => task.id === id));
-    const before = data.tasks.length;
+    const idSet = new Set(deletedTasks.map((task) => task.id));
     data.tasks = data.tasks.filter((task) => !idSet.has(task.id));
-    const count = before - data.tasks.length;
+    const count = addDeletedTasks(deletedTasks);
     if (count > 0) {
       scheduleSave();
       broadcast();
     }
     return { ok: true, count, missingIds };
+  });
+
+  ipcMain.handle('task:trash-restore', (e, ids) => {
+    pruneDeletedTasks();
+    const uniqueIds = Array.isArray(ids)
+      ? [...new Set(ids.filter((id) => typeof id === 'string'))]
+      : [];
+    if (uniqueIds.length === 0) return { ok: false, error: '请选择要恢复的任务' };
+
+    const idSet = new Set(uniqueIds);
+    const restoring = data.deletedTasks.filter((task) => idSet.has(task.id));
+    if (restoring.length === 0) return { ok: false, error: '回收站中没有这些任务' };
+    data.deletedTasks = data.deletedTasks.filter((task) => !idSet.has(task.id));
+
+    const existingIds = new Set(data.tasks.map((task) => task.id));
+    for (const raw of restoring) {
+      const restored = normalizeTask(raw);
+      assignUniqueId(restored, existingIds, 'u');
+      data.tasks.push(restored);
+    }
+    scheduleSave();
+    broadcast();
+    return { ok: true, count: restoring.length };
+  });
+
+  ipcMain.handle('task:trash-delete', (e, ids) => {
+    pruneDeletedTasks();
+    const uniqueIds = Array.isArray(ids)
+      ? [...new Set(ids.filter((id) => typeof id === 'string'))]
+      : [];
+    if (uniqueIds.length === 0) return { ok: false, error: '请选择要删除的任务' };
+
+    const idSet = new Set(uniqueIds);
+    const missingIds = uniqueIds.filter((id) => !data.deletedTasks.some((task) => task.id === id));
+    const before = data.deletedTasks.length;
+    data.deletedTasks = data.deletedTasks.filter((task) => !idSet.has(task.id));
+    const count = before - data.deletedTasks.length;
+    if (count > 0) {
+      scheduleSave();
+      broadcast();
+    }
+    return { ok: true, count, missingIds };
+  });
+
+  ipcMain.handle('task:trash-empty', () => {
+    const count = data.deletedTasks.length;
+    data.deletedTasks = [];
+    if (count > 0) {
+      scheduleSave();
+      broadcast();
+    }
+    return { ok: true, count };
   });
 
   ipcMain.handle('settings:set', (e, patch) => {
@@ -753,6 +840,7 @@ function registerIpc() {
         version: 1,
         exportedAt: new Date().toISOString(),
         tasks: data.tasks,
+        deletedTasks: data.deletedTasks,
         settings: data.settings,
       };
       fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf-8');
@@ -797,6 +885,7 @@ function registerIpc() {
       lastDay = ymd(new Date());
       rolloverRepeatingTasks();
       cleanOldDone();
+      pruneDeletedTasks();
       scheduleSave();
       broadcast();
       return { ok: true, count: data.tasks.length };
@@ -849,6 +938,7 @@ if (!gotLock) {
     lastDay = ymd(new Date());
     rolloverRepeatingTasks();
     cleanOldDone();
+    pruneDeletedTasks();
     createApplicationMenu();
     registerIpc();
 
